@@ -83,7 +83,11 @@ while IFS= read -r branch; do
   if requires_pr_review "$branch"; then
     STAGING_BRANCH="replit-sync/${branch}"
     echo "NOTE: '$branch' requires a pull request review. Pushing to staging branch '$STAGING_BRANCH' instead."
-    if push_branch_to_github "$branch" "$STAGING_BRANCH"; then
+    # The staging branch is not protected and may have diverged (e.g. after a
+    # rebase or history rewrite on the Replit side). Force-push is safe here
+    # because this branch exists solely as a PR source — it is never merged
+    # into directly.
+    if push_branch_to_github "$branch" "$STAGING_BRANCH" "--force"; then
       echo "Sync complete for '$branch' -> '$STAGING_BRANCH'."
       echo "ACTION REQUIRED: Open a pull request from '$STAGING_BRANCH' to '$branch' on GitHub and obtain at least 1 approving review before merging."
     else
