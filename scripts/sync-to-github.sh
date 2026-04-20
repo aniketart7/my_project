@@ -38,17 +38,33 @@ if [ -z "$GITHUB_REPO_URL" ]; then
 fi
 
 REPO_HOST="${GITHUB_REPO_URL#https://}"
-PROTECTED_BRANCHES="main"
+
+# Branches that block direct pushes and require a pull request review before
+# merging. Code is instead pushed to a staging branch so that a PR can be
+# opened and approved. Override by setting the env var to a comma-separated
+# list (e.g. "main,release").
+PR_REVIEW_BRANCHES="${PR_REVIEW_BRANCHES:-main}"
+
+# Branches that already existed before PR-review enforcement were listed here
+# as PROTECTED_BRANCHES (force-push disabled). That set is now subsumed by
+# PR_REVIEW_BRANCHES; keep the variable for clarity.
+PROTECTED_BRANCHES="$PR_REVIEW_BRANCHES"
 
 push_branch_to_github() {
-  local branch="$1"
-  local extra_flags="${2:-}"
+  local local_branch="$1"
+  local remote_branch="$2"
+  local extra_flags="${3:-}"
   GIT_TERMINAL_PROMPT=0 \
     git \
       -c credential.helper= \
       -c "url.https://x-token-auth:${GITHUB_TOKEN}@${REPO_HOST}.insteadOf=https://${REPO_HOST}" \
-      push "https://${REPO_HOST}" "${branch}:${branch}" $extra_flags 2>&1 \
+      push "https://${REPO_HOST}" "${local_branch}:${remote_branch}" $extra_flags 2>&1 \
     | sed "s|${GITHUB_TOKEN}|***|g"
+}
+
+requires_pr_review() {
+  local branch="$1"
+  echo "$PR_REVIEW_BRANCHES" | tr ',' '\n' | grep -qx "$branch"
 }
 
 is_protected() {
@@ -61,7 +77,23 @@ FAILED_BRANCHES=()
 while IFS= read -r branch; do
   echo "Syncing branch '$branch' -> GitHub ..."
 
-  if push_branch_to_github "$branch"; then
+  # Branches that require a PR review cannot be pushed to directly.
+  # Push to a staging branch (replit-sync/<branch>) instead; a developer
+  # must open and approve a pull request to land the changes on <branch>.
+  if requires_pr_review "$branch"; then
+    STAGING_BRANCH="replit-sync/${branch}"
+    echo "NOTE: '$branch' requires a pull request review. Pushing to staging branch '$STAGING_BRANCH' instead."
+    if push_branch_to_github "$branch" "$STAGING_BRANCH"; then
+      echo "Sync complete for '$branch' -> '$STAGING_BRANCH'."
+      echo "ACTION REQUIRED: Open a pull request from '$STAGING_BRANCH' to '$branch' on GitHub and obtain at least 1 approving review before merging."
+    else
+      echo "ERROR: Push to staging branch '$STAGING_BRANCH' failed for '$branch'."
+      FAILED_BRANCHES+=("$branch")
+    fi
+    continue
+  fi
+
+  if push_branch_to_github "$branch" "$branch"; then
     echo "Sync complete for '$branch'."
     continue
   fi
@@ -74,7 +106,7 @@ while IFS= read -r branch; do
 
   if [ "${GITHUB_SYNC_FORCE:-false}" = "true" ]; then
     echo "Normal push failed for '$branch' and GITHUB_SYNC_FORCE=true — retrying with --force ..."
-    if push_branch_to_github "$branch" "--force"; then
+    if push_branch_to_github "$branch" "$branch" "--force"; then
       echo "Sync complete (forced) for '$branch'."
     else
       echo "ERROR: Force-push also failed for '$branch'."
